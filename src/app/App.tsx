@@ -1,7 +1,5 @@
+import { BookingsPage } from '../features/bookings/BookingsPage'
+
 export function App() {
-  return (
-    <main>
-      <h1>Бронирование переговорной</h1>
-    </main>
-  )
+  return <BookingsPage />
 }

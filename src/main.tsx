@@ -6,9 +6,14 @@ import { store } from './app/store'
 import './index.css'
 
 async function bootstrap() {
-  if (import.meta.env.DEV && import.meta.env.VITE_ENABLE_MOCKS === 'true') {
+  // This demo has no backend: mocks are on by default in dev AND production.
+  // Explicitly opt out only when connecting a real API.
+  if (import.meta.env.VITE_ENABLE_MOCKS !== 'false') {
     const { worker } = await import('./mocks/browser')
-    await worker.start({ onUnhandledFrame: 'bypass' })
+    await worker.start({
+      serviceWorker: { url: `${import.meta.env.BASE_URL}mockServiceWorker.js` },
+      onUnhandledFrame: 'bypass',
+    })
   }
 
   const root = document.getElementById('root')
