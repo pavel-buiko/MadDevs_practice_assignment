@@ -14,7 +14,7 @@ export function DeleteConfirmation({ booking, busy, error, onConfirm, onCancel, 
     element?.showModal()
     return () => {
       element?.close()
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
     }
   }, [returnFocus])
   return <dialog ref={dialog} className="delete-dialog" aria-labelledby="delete-heading" aria-describedby="delete-description" aria-busy={busy} tabIndex={-1}

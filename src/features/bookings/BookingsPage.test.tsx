@@ -377,6 +377,66 @@ test('server field errors preserve input and a failed deletion keeps confirmatio
   expect(memory.list('2030-06-11')).toMatchObject({ ok: true, data: [{ title: 'Не удалять' }] })
 })
 
+test.each([false, true])('DELETE 404 closes confirmation, exits editing and refreshes the list (refresh fails: %s)', async (failRefresh) => {
+  const created = memory.create({ date: day, start: '10:00', end: '11:00', title: 'Удалили раньше' })
+  if (!created.ok) throw new Error('Failed to seed booking')
+  let failList = false
+  server.use(http.get('*/api/bookings', () => {
+    if (failList) return HttpResponse.json({}, { status: 503 })
+    const result = memory.list(day)
+    return HttpResponse.json(result.ok ? result.data : [])
+  }))
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'Редактировать Удалили раньше 10:00' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить Удалили раньше 10:00' }))
+  memory.delete(created.data.id)
+  const remove = vi.spyOn(memory, 'delete')
+  failList = failRefresh
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Удалить' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(screen.getByRole('heading', { name: 'Новая встреча' })).toBeVisible()
+  if (failRefresh) {
+    await screen.findByText(/Бронирование уже удалено. Не удалось обновить расписание/)
+    expect(screen.getByRole('button', { name: 'Создать бронирование' })).toBeDisabled()
+    failList = false
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }))
+  } else {
+    await screen.findByText('Бронирование уже удалено. Расписание обновлено.')
+  }
+  await loaded()
+  expect(screen.queryByRole('button', { name: 'Удалить Удалили раньше 10:00' })).not.toBeInTheDocument()
+  if (failRefresh) {
+    await screen.findByText('Расписание обновлено.')
+    expect(screen.queryByText(/Не удалось обновить расписание/)).not.toBeInTheDocument()
+  }
+  expect(remove).toHaveBeenCalledTimes(1)
+  fill('После удаления', '10:07', '10:37')
+  submit()
+  await screen.findByRole('button', { name: 'Редактировать После удаления 10:07' })
+})
+
+test('a late DELETE 404 leaves another date and its draft untouched', async () => {
+  memory.create({ date: day, start: '10:00', end: '11:00', title: 'Старая дата' })
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => { release = resolve })
+  server.use(http.delete('*/api/bookings/:id', async () => {
+    await pending
+    return HttpResponse.json({ code: 'not_found' }, { status: 404 })
+  }))
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'Удалить Старая дата 10:00' }))
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Удалить' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Следующий день' }))
+  await loaded()
+  fill('Черновик другого дня', '14:07', '14:37')
+  const list = vi.spyOn(memory, 'list')
+  await act(async () => { release(); await pending })
+  await waitFor(() => expect(store.getState().api.mutations).toEqual({}))
+  expect(screen.getByLabelText(/Название/)).toHaveValue('Черновик другого дня')
+  expect(screen.queryByText(/Бронирование уже удалено/)).not.toBeInTheDocument()
+  expect(list).not.toHaveBeenCalled()
+})
+
 test('past day cannot create or save a past booking, but deletion is allowed', async () => {
   const past: Booking = { id: 'past', date: '2030-06-09', start: '09:00', end: '10:00', title: 'Архив' }
   server.use(...createBookingHandlers(createBookingStore([past], () => now)))

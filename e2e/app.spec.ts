@@ -226,3 +226,52 @@ test('editing a concurrently deleted booking recovers after a real 404', async (
   await page.getByRole('button', { name: 'Создать бронирование' }).click()
   await expect(page.getByRole('button', { name: 'Редактировать Новая встреча после восстановления 10:07' })).toBeVisible()
 })
+
+test('confirming deletion of an already deleted booking refreshes the list and closes the dialog', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Следующий день' }).click()
+  await page.getByRole('button', { name: 'Редактировать Планирование 10:00' }).click()
+  const remove = page.getByRole('button', { name: 'Удалить Планирование 10:00' })
+  await remove.click()
+  expect(await page.evaluate(async () => (await fetch('/api/bookings/demo-1', { method: 'DELETE' })).status)).toBe(204)
+  const failed = page.waitForResponse(response => response.request().method() === 'DELETE' && response.status() === 404)
+  await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click()
+  expect((await failed).fromServiceWorker()).toBe(true)
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByText('Бронирование уже удалено. Расписание обновлено.')).toBeVisible()
+  await expect(remove).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Новая встреча' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'План дня' })).toBeFocused()
+  await expect(page.getByLabel(/Название/)).toHaveValue('')
+  await pickTime(page, 'Начало', '10:07')
+  await pickTime(page, 'Окончание', '10:37')
+  await page.getByRole('button', { name: 'Создать бронирование' }).click()
+  await expect(page.getByRole('button', { name: 'Редактировать бронирование 10:07' })).toBeVisible()
+})
+
+test('deleting or cancelling keeps the page scroll position on desktop and mobile, including DELETE 404', async ({ page }) => {
+  for (const width of [390, 1440]) {
+    for (const alreadyDeleted of [false, true]) {
+      await page.setViewportSize({ width, height: 700 })
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Следующий день' }).click()
+      const remove = page.getByRole('button', { name: 'Удалить Обсуждение проекта 14:00' })
+      await remove.scrollIntoViewIfNeeded()
+      const before = await page.evaluate(() => scrollY)
+      expect(before).toBeGreaterThan(0)
+      await remove.click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Отмена' }).click()
+      await expect(remove).toBeFocused()
+      expect(await page.evaluate(() => scrollY)).toBe(before)
+      await remove.click()
+      if (alreadyDeleted) {
+        expect(await page.evaluate(async () => (await fetch('/api/bookings/demo-2', { method: 'DELETE' })).status)).toBe(204)
+      }
+      await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click()
+      await expect(page.getByRole('dialog')).toBeHidden()
+      await expect(remove).toHaveCount(0)
+      await expect(page.getByRole('heading', { name: 'План дня' })).toBeFocused()
+      expect(await page.evaluate(() => scrollY)).toBe(before)
+    }
+  }
+})

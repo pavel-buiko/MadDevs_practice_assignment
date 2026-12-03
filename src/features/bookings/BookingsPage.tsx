@@ -23,18 +23,38 @@ function BookingDay({ date, now }: { date: string; now: Date }) {
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const bookings = query.currentData ?? []
   const refresh = () => query.refetch().unwrap()
+  async function retryLoad() {
+    try {
+      await refresh()
+      if (alive.current) setNotice('Расписание обновлено.')
+    } catch { /* The query error keeps the retry action visible. */ }
+  }
+  function finishDelete(message: string) {
+    if (editing?.id === deleting?.id) setEditing(null)
+    setDeleting(null)
+    setNotice(message)
+    requestAnimationFrame(() => { if (alive.current) heading.current?.focus({ preventScroll: true }) })
+  }
   async function confirmDelete() {
     if (!deleting || deleteLock.current) return
     deleteLock.current = true
     try {
       await remove({ id: deleting.id, date }).unwrap()
       if (!alive.current) return
-      if (editing?.id === deleting.id) setEditing(null)
-      setDeleting(null)
-      setNotice('Бронирование удалено.')
-      requestAnimationFrame(() => { if (alive.current) heading.current?.focus() })
-    } catch {
-      if (alive.current) setDeleteError('Не удалось удалить бронирование. Попробуйте ещё раз.')
+      finishDelete('Бронирование удалено.')
+    } catch (error) {
+      if (!alive.current) return
+      if (typeof error === 'object' && error !== null && 'status' in error && error.status === 404) {
+        finishDelete('Бронирование уже удалено. Обновляем расписание…')
+        try {
+          await refresh()
+          if (alive.current) setNotice('Бронирование уже удалено. Расписание обновлено.')
+        } catch {
+          if (alive.current) setNotice('Бронирование уже удалено. Не удалось обновить расписание. Нажмите «Повторить загрузку».')
+        }
+      } else {
+        setDeleteError('Не удалось удалить бронирование. Попробуйте ещё раз.')
+      }
     } finally { deleteLock.current = false }
   }
   return <div className="workspace">
@@ -44,7 +64,7 @@ function BookingDay({ date, now }: { date: string; now: Date }) {
         <span className="room-badge"><span aria-hidden="true" />Переговорная № 1</span></div>
       <div role="status" className="status-line">{notice || (query.isFetching ? 'Загрузка расписания…' : '')}</div>
       {query.isError && <div role="alert" className="notice notice-error mb-5">Не удалось загрузить расписание. Данные могут быть устаревшими.
-        <Button className="mt-3" disabled={query.isFetching} onClick={() => { void refresh().catch(() => undefined) }}>Повторить загрузку</Button></div>}
+        <Button className="mt-3" disabled={query.isFetching} onClick={() => { void retryLoad() }}>Повторить загрузку</Button></div>}
       {!query.isError && query.currentData && bookings.length === 0 && <p className="empty-message">День свободен. Запланируйте первую встречу.</p>}
       {query.currentData && <Timeline date={date} bookings={bookings} now={now}
         onEdit={(booking) => { setEditing(booking); setNotice('') }}
