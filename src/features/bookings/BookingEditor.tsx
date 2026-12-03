@@ -6,6 +6,8 @@ import { BookingForm } from './BookingForm'
 import type { FormValues } from './BookingForm'
 import { dateLabel, fieldMessages, localDate } from './presentation'
 
+const deletedBookingMessage = 'Бронирование уже удалено. Расписание обновлено. Введённые данные сохранены. Отмените редактирование, чтобы создать новую встречу.'
+
 function serverErrors(error: unknown): BookingFieldError[] {
   if (typeof error !== 'object' || error === null || !('data' in error)) return []
   const data = error.data
@@ -26,6 +28,7 @@ export function BookingEditor({ date, booking, bookings, now, blocked, pastDate,
   const [remoteErrors, setRemoteErrors] = useState<BookingFieldError[]>([])
   const [saving, setSaving] = useState(false)
   const [refreshFailed, setRefreshFailed] = useState(false)
+  const [missingBooking, setMissingBooking] = useState(false)
   const locked = useRef(false)
   const mounted = useRef(false)
   const titleRef = useRef<HTMLInputElement>(null)
@@ -42,9 +45,11 @@ export function BookingEditor({ date, booking, bookings, now, blocked, pastDate,
     : WORK_START
   const result = validateBooking(input, bookings, now, booking?.id)
   const errors = remoteErrors.length ? remoteErrors : attempted && result.kind === 'invalid' ? result.errors : []
+  const recoveredMessage = missingBooking ? deletedBookingMessage : 'Расписание обновлено. Проверьте интервал и выберите свободное время. Введённые данные сохранены.'
+  const formMessage = refreshFailed && !blocked ? recoveredMessage : message
 
   async function submit() {
-    if (locked.current || blocked || (pastDate && !booking)) return
+    if (locked.current || blocked || missingBooking || (pastDate && !booking)) return
     setAttempted(true)
     setRemoteErrors([])
     const validation = validateBooking(input, bookings, new Date(), booking?.id)
@@ -79,11 +84,21 @@ export function BookingEditor({ date, booking, bookings, now, blocked, pastDate,
             setMessage('Не удалось обновить расписание после конфликта. Данные формы сохранены. Нажмите «Повторить загрузку» в расписании.')
           }
         }
+      } else if (booking && typeof error === 'object' && error !== null && 'status' in error && error.status === 404) {
+        setMissingBooking(true)
+        setMessage('Бронирование уже удалено. Введённые данные сохранены. Обновляем расписание…')
+        try {
+          await refresh()
+          if (mounted.current) setMessage(deletedBookingMessage)
+        } catch {
+          if (mounted.current) {
+            setRefreshFailed(true)
+            setMessage('Бронирование уже удалено. Не удалось обновить расписание. Данные формы сохранены. Нажмите «Повторить загрузку» в расписании.')
+          }
+        }
       } else {
         setRemoteErrors(serverErrors(error))
-        setMessage(typeof error === 'object' && error !== null && 'status' in error && error.status === 404
-          ? 'Бронирование уже удалено. Обновите расписание и отмените редактирование.'
-          : 'Не удалось сохранить бронирование. Проверьте поля и попробуйте ещё раз.')
+        setMessage('Не удалось сохранить бронирование. Проверьте поля и попробуйте ещё раз.')
       }
     } finally {
       locked.current = false
@@ -97,8 +112,8 @@ export function BookingEditor({ date, booking, bookings, now, blocked, pastDate,
     <p className="muted text-sm mb-6">{dateLabel(date)}</p>
     {pastDate && !booking && <p className="notice mb-5">Этот день уже прошёл. Создание бронирований недоступно.</p>}
     <BookingForm values={values} minStart={minStart} onChange={(next) => { setValues(next); setRemoteErrors([]); setMessage(''); setRefreshFailed(false) }}
-      onSubmit={() => { void submit() }} editing={!!booking} busy={saving} blocked={blocked || (pastDate && !booking)}
-      errors={errors} conflict={attempted && result.kind === 'conflict'} message={refreshFailed && !blocked ? 'Расписание обновлено. Проверьте интервал и выберите свободное время. Введённые данные сохранены.' : message} titleRef={titleRef} onCancel={onCancel} />
+      onSubmit={() => { void submit() }} editing={!!booking} busy={saving} blocked={blocked || missingBooking || (pastDate && !booking)}
+      errors={errors} conflict={attempted && result.kind === 'conflict'} message={formMessage} titleRef={titleRef} onCancel={onCancel} />
     <div className="form-note"><span aria-hidden="true">ⓘ</span><p>От 30 минут до 2 часов.<br />Рабочий день: 09:00–18:00.<br />Бронирования не должны пересекаться.</p></div>
   </aside>
 }

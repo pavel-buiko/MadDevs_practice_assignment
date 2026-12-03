@@ -244,6 +244,45 @@ test('failed refresh after 409 preserves the form and can be retried', async () 
   expect(screen.getByLabelText('Начало')).toHaveValue('09:07')
 })
 
+test.each([false, true])('404 after concurrent deletion preserves the form and recovers the list (refresh fails: %s)', async (failRefresh) => {
+  const created = memory.create({ date: day, start: '10:00', end: '11:00', title: 'Удалена извне' })
+  if (!created.ok) throw new Error('Failed to seed booking')
+  let failList = false
+  server.use(http.get('*/api/bookings', () => {
+    if (failList) return HttpResponse.json({}, { status: 503 })
+    const result = memory.list(day)
+    return HttpResponse.json(result.ok ? result.data : [])
+  }))
+  const patch = vi.spyOn(memory, 'update')
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'Редактировать Удалена извне 10:00' }))
+  fill('Сохранить мои изменения', '10:07', '10:37')
+  memory.delete(created.data.id)
+  failList = failRefresh
+  submit()
+  if (failRefresh) {
+    await screen.findByText(/Бронирование уже удалено. Не удалось обновить расписание/)
+    expect(screen.getByRole('button', { name: 'Редактировать Удалена извне 10:00' })).toBeVisible()
+    expect(screen.getByLabelText(/Название/)).toHaveValue('Сохранить мои изменения')
+    failList = false
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }))
+  }
+  await screen.findByText(/Бронирование уже удалено. Расписание обновлено/)
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Редактировать Удалена извне 10:00' })).not.toBeInTheDocument())
+  expect(screen.getByLabelText(/Название/)).toHaveValue('Сохранить мои изменения')
+  expect(screen.getByLabelText('Начало')).toHaveValue('10:07')
+  expect(screen.getByLabelText('Окончание')).toHaveValue('10:37')
+  const save = screen.getByRole('button', { name: 'Сохранить изменения' })
+  expect(save).toBeDisabled()
+  fireEvent.submit(save.closest('form')!)
+  expect(patch).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Отменить редактирование' }))
+  expect(screen.getByRole('heading', { name: 'Новая встреча' })).toBeVisible()
+  fill('Новая встреча после восстановления', '10:07', '10:37')
+  submit()
+  await screen.findByRole('button', { name: 'Редактировать Новая встреча после восстановления 10:07' })
+})
+
 test('late mutation result does not clear a form on another day; old bookings never appear there', async () => {
   let release!: () => void
   let posts = 0
@@ -267,6 +306,32 @@ test('late mutation result does not clear a form on another day; old bookings ne
   await waitFor(() => expect(store.getState().api.mutations).toEqual({}))
   expect(screen.getByLabelText(/Название/)).toHaveValue('Новый день')
   expect(screen.queryByRole('button', { name: /Редактировать Старая дата/ })).not.toBeInTheDocument()
+})
+
+test('a late editing 404 does not refresh or overwrite the form on another date', async () => {
+  memory.create({ date: day, start: '10:00', end: '11:00', title: 'Старая дата' })
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => { release = resolve })
+  server.use(http.patch('*/api/bookings/:id', async () => {
+    await pending
+    return HttpResponse.json({ code: 'not_found' }, { status: 404 })
+  }))
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'Редактировать Старая дата 10:00' }))
+  fill('Несохранённые изменения', '10:07', '10:37')
+  submit()
+  expect(screen.getByRole('button', { name: 'Сохранение…' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Следующий день' }))
+  await loaded()
+  fill('Новый день', '14:07', '14:37')
+  const list = vi.spyOn(memory, 'list')
+  await act(async () => { release(); await pending })
+  await waitFor(() => expect(store.getState().api.mutations).toEqual({}))
+  expect(screen.getByLabelText(/Название/)).toHaveValue('Новый день')
+  expect(screen.getByLabelText('Начало')).toHaveValue('14:07')
+  expect(screen.getByRole('button', { name: 'Создать бронирование' })).toBeEnabled()
+  expect(screen.queryByText(/Бронирование уже удалено/)).not.toBeInTheDocument()
+  expect(list).not.toHaveBeenCalled()
 })
 
 test('switching date immediately hides the old list while the new day is loading', async () => {
